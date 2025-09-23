@@ -9,6 +9,7 @@ export const schema = {
         lastname: "",
         age: "",
         years_in_job: "",
+        years_in_job1: "",
         meta: {
           instanceID: "",
           instanceName: "",
@@ -24,6 +25,8 @@ export const schema = {
 
     calculate (JS function) this value is readonly
 
+    asyncCalculate (JS function) this value is readonly, get something from server etc
+
     preload (JS function)
 
     relevant (JS function)
@@ -37,15 +40,15 @@ export const schema = {
         path: "/data/firstname",
         type: "string",
         required: true,
-
       },
       {
         path: "/data/lastname",
         type: "string",
-        dependsOn : ['/data/firstname'],
-        calculate : (dependsOn) => {
-            return  dependsOn['/data/firstname'] + ' //'
-        }
+        dependsOn: ["/data/firstname"],
+        asyncCalculate: async (dependsOn) => {
+          await mockTimeout(3000);
+          return dependsOn["/data/firstname"] + " //";
+        },
       },
       {
         path: "/data/age",
@@ -55,12 +58,29 @@ export const schema = {
       {
         path: "/data/years_in_job",
         type: "integer",
-        dependsOn : ['/data/age'],
-        calculate : (dependsOn) => {
-            return  dependsOn['/data/age'] + 100;
+        dependsOn: ["/data/age"],
+        constraint: (val, dependsOn) => {
+          return val < 105
+            ? { error: false }
+            : { error: true, message: "Value must be less than 105" };
         },
-        constraint : (val,dependsOn) => {
-            return  val < 105 ? {error : false} : {error : true, message: 'Value must be less than 105'};
+        asyncCalculate: async (dependsOn) => {
+          await mockTimeout(3000);
+          return 40 + dependsOn["/data/age"];
+        },
+      },
+      {
+        path: "/data/years_in_job1",
+        type: "integer",
+        dependsOn: ["/data/age", "/data/years_in_job"],
+        constraint: (val, dependsOn) => {
+          return val < 105
+            ? { error: false }
+            : { error: true, message: "Value must be less than 205" };
+        },
+        asyncCalculate: async (dependsOn) => {
+          await mockTimeout(3000);
+          return dependsOn["/data/years_in_job"] + dependsOn["/data/age"];
         },
       },
       {
@@ -93,3 +113,9 @@ export const schema = {
     },
   ],
 };
+
+const mockTimeout = async (time) => {
+  return new Promise((res) => {
+    setTimeout(res, time);
+  })
+}

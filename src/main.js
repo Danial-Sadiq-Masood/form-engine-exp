@@ -6,49 +6,64 @@ const ValidationFlags = {
   VALID : 0,
   INVALID : 1,
   SKIPPED : 2,
+  PENDING : 3
 }
 
 class FormEngine {
   instance;
   schema;
   graph;
-  asyncCalcBatchNumber;
+  asyncCalcNumber;
   constructor(schema) {
     this.schema = schema;
     this.instance = {};
 
     this.schema.model.binds.forEach((d) => {
-      this.instance[d.path] = { isValid: undefined, val: undefined };
+      this.instance[d.path] = { isValid: ValidationFlags.PENDING, val: undefined };
     });
 
     this.graph = new FormGraph(this.schema.model.binds);
 
-    this.asyncCalcBatchNumber = 0;
+    this.asyncCalcNumber = 0;
   }
 
-  updateValue(path, value){
-    this.setValue(path, {isValid : ValidationFlags.SKIPPED, val: value});
-    return this.evaluate();
+  async updateValue(path, value){
+    this.setValue(path, {isValid : ValidationFlags.PENDING, val: value});
+    const order = this.graph.topologicalSort();
+    const status = await this.evaluate(order, path);
+    
+    Object.entries(status)
+      .filter(([k,_]) => k != "info")
+      .forEach(([k,v]) => {
+        this.instance[k] = v;
+      })
+
+    return status;
   }
 
   setValue(path, value) {
     this.instance[path] = value;
   }
 
-  evaluate() {
-    const errors = {};
+  async evaluate(order, startingPath) {
+    const status = {};
 
-    const order = this.graph.topologicalSort();
     for (const path of order) {
       let valueObj = this.getValue(path);
       let val = valueObj.val;
       const binding = this.getBinding(path);
       const dependsOnVals = binding.dependsOn
         ? binding.dependsOn.reduce((acc, d) => {
-            acc[d] = this.instance[d].val;
+            acc[d] = status[d]?.val || this.instance[d].val;
             return acc;
           }, {})
         : {};
+
+      if(path !== startingPath){
+        if(!binding.dependsOn || (binding.dependsOn && !binding.dependsOn.includes(startingPath))){
+          continue;
+        }
+      }
 
       const allDependenciesPresent = Object.values(dependsOnVals).every(
         (d) => d !== undefined
@@ -57,40 +72,45 @@ class FormEngine {
       console.log(path, val, dependsOnVals, allDependenciesPresent);
 
       if(!allDependenciesPresent){
-        this.setValue(path, { isValid: ValidationFlags.SKIPPED , val: val });
+        status[path] = { valid: ValidationFlags.SKIPPED , val: val };
         continue;
       }
 
       if (binding.calculate && allDependenciesPresent) {
         console.log("calculating for ", path);
         val = binding.calculate(dependsOnVals);
-      }
+      }else if(binding.asyncCalculate && allDependenciesPresent){
+        this.asyncCalcNumber += 1;
+        const currentAsyncNumber = this.asyncCalcNumber;
+        val = await binding.asyncCalculate(dependsOnVals);
 
-      let isValid = true;
-
-      if (binding.required && val == undefined) {
-        console.log("checking required for ", path);
-        isValid = false;
-        errors[path] = "Required Value";
-      }
-
-      if (isValid && binding.constraint && allDependenciesPresent) {
-        console.log("checking validity for ", path);
-        const validationRes = binding.constraint(val, dependsOnVals);
-        if (validationRes.error) {
-          isValid = false;
-          errors[path] = validationRes.message;
+        if(currentAsyncNumber != this.asyncCalcNumber){
+          return {info:"Cancelled"}
         }
       }
 
-      if (!isValid) {
-        this.setValue(path, { isValid: ValidationFlags.INVALID, val: undefined });
-      } else {
-        this.setValue(path, { isValid: ValidationFlags.VALID , val: val });
+      let validationRes = {error : false}
+
+      if (binding.required && val == undefined) {
+        console.log("checking required for ", path);
+        validationRes = {error : true, message : "Required Value"}
       }
+
+      if (!validationRes.error && binding.constraint && allDependenciesPresent) {
+        console.log("checking validity for ", path);
+        validationRes = binding.constraint(val, dependsOnVals);
+      }
+
+      let fieldStatus = validationRes.error ?
+        { valid: ValidationFlags.INVALID, val: undefined, errorMessage : validationRes.message}
+      :
+        { valid: ValidationFlags.VALID , val: val }
+
+      status[path] = fieldStatus;
     }
 
-    return errors;
+    status.info = "Completed";
+    return status;
   }
 
   getValue(path) {
