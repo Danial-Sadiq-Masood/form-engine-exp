@@ -3,40 +3,50 @@ import Graph from "graphology";
 import { topologicalSort } from "graphology-dag";
 
 const ValidationFlags = {
-  VALID : 0,
-  INVALID : 1,
-  SKIPPED : 2,
-  PENDING : 3
-}
+  VALID: 0,
+  INVALID: 1,
+  SKIPPED: 2,
+  PENDING: 3,
+};
 
 class FormEngine {
   instance;
   schema;
   graph;
-  asyncCalcNumber;
+  runNumber;
+  formPromiseValues;
   constructor(schema) {
     this.schema = schema;
     this.instance = {};
 
     this.schema.model.binds.forEach((d) => {
-      this.instance[d.path] = { isValid: ValidationFlags.PENDING, val: undefined };
+      this.instance[d.path] = {
+        isValid: ValidationFlags.PENDING,
+        val: undefined,
+      };
     });
 
     this.graph = new FormGraph(this.schema.model.binds);
 
-    this.asyncCalcNumber = 0;
+    this.runNumber = 0;
+
+    //invariant : must containe latest promise that resolves to the value of a question
+    this.formPromiseValues = {};
+
+    Object.entries(this.instance).forEach(([k, v]) => {
+      this.formPromiseValues[k] = {
+        promise: Promise.resolve(v.val),
+        version: 0,
+      };
+    });
   }
 
-  async updateValue(path, value){
-    this.setValue(path, {isValid : ValidationFlags.PENDING, val: value});
+  async updateValue(path, value) {
+    //this.setValue(path, {isValid : ValidationFlags.PENDING, val: value});
     const order = this.graph.topologicalSort();
-    const status = await this.evaluate(order, path);
-    
-    Object.entries(status)
-      .filter(([k,_]) => k != "info")
-      .forEach(([k,v]) => {
-        this.instance[k] = v;
-      })
+    const status = await this.evaluate(order, path, value);
+
+    //status.then(d => console.log(d));
 
     return status;
   }
@@ -45,72 +55,139 @@ class FormEngine {
     this.instance[path] = value;
   }
 
-  async evaluate(order, startingPath) {
+  /*
+    return status of all form questions reachable from the current question
+  */
+  async evaluate(order, startingPath, newValue) {
+
+    const formPromiseValues = this.formPromiseValues;
+
+    formPromiseValues[startingPath] = {
+      promise: Promise.resolve(newValue),
+      version: formPromiseValues[startingPath].version + 1,
+    };
+
+    console.log(formPromiseValues, "fp vals");
+
     const status = {};
 
-    for (const path of order) {
-      let valueObj = this.getValue(path);
-      let val = valueObj.val;
+    const nodesToUpdate = [
+      startingPath,
+      ...this.getAffectedNodes(order, startingPath),
+    ];
+
+    const promises = [];
+
+    for (const path of nodesToUpdate) {
+      
       const binding = this.getBinding(path);
-      const dependsOnVals = binding.dependsOn
-        ? binding.dependsOn.reduce((acc, d) => {
-            acc[d] = status[d]?.val || this.instance[d].val;
-            return acc;
-          }, {})
-        : {};
+      //invariant : every node that this node depends on has latest promise of this run
+      const dependsOnPromises = binding.dependsOn
+        ? binding.dependsOn.map((d) => ({...formPromiseValues[d], path : d}))
+        : [];
 
-      if(path !== startingPath){
-        if(!binding.dependsOn || (binding.dependsOn && !binding.dependsOn.includes(startingPath))){
-          continue;
-        }
-      }
-
-      const allDependenciesPresent = Object.values(dependsOnVals).every(
-        (d) => d !== undefined
+      const resolvedDependencies = await Promise.all(
+        dependsOnPromises.map((d) => d.promise)
       );
 
-      console.log(path, val, dependsOnVals, allDependenciesPresent);
+      //check if all dependencies are latest
+      const allDependenciesLatest = dependsOnPromises.every(
+        (d) => d.version === this.formPromiseValues[d.path].version
+      );
 
-      if(!allDependenciesPresent){
-        status[path] = { valid: ValidationFlags.SKIPPED , val: val };
+      if (!allDependenciesLatest) {
+        console.log("all dependencies not latest");
         continue;
       }
 
-      if (binding.calculate && allDependenciesPresent) {
-        console.log("calculating for ", path);
-        val = binding.calculate(dependsOnVals);
-      }else if(binding.asyncCalculate && allDependenciesPresent){
-        this.asyncCalcNumber += 1;
-        const currentAsyncNumber = this.asyncCalcNumber;
-        val = await binding.asyncCalculate(dependsOnVals);
+      const allDependenciesPresent = resolvedDependencies.every(
+        (d) => d !== undefined
+      );
 
-        if(currentAsyncNumber != this.asyncCalcNumber){
-          return {info:"Cancelled"}
-        }
+      console.log(allDependenciesPresent, path);
+
+      if (!allDependenciesPresent) {
+        //behavior needs to be clearer here
+        status[path] = {
+          valid: ValidationFlags.SKIPPED,
+          val: this.instance[path].val,
+        };
+        continue;
       }
 
-      let validationRes = {error : false}
+      
+      if (binding.calculate) {
+        formPromiseValues[path].promise = binding.calculate(
+          ...resolvedDependencies
+        );
+      }
+
+      formPromiseValues[path].version++;
+      const currentVersion = formPromiseValues[path].version;
+      let val = await formPromiseValues[path].promise;
+
+      //turn this into an assertion
+      if (currentVersion !== formPromiseValues[path].version) {
+        console.log("Replaced with newer value");
+        continue;
+      }else{
+        console.log(`latest value of ${path} is ${val}`)
+      }
+
+      let validationRes = { error: false };
 
       if (binding.required && val == undefined) {
         console.log("checking required for ", path);
-        validationRes = {error : true, message : "Required Value"}
+        validationRes = { error: true, message: "Required Value" };
       }
 
-      if (!validationRes.error && binding.constraint && allDependenciesPresent) {
+      if (
+        !validationRes.error &&
+        binding.constraint &&
+        allDependenciesPresent
+      ) {
         console.log("checking validity for ", path);
-        validationRes = binding.constraint(val, dependsOnVals);
+        validationRes = binding.constraint(val, ...resolvedDependencies);
       }
 
-      let fieldStatus = validationRes.error ?
-        { valid: ValidationFlags.INVALID, val: undefined, errorMessage : validationRes.message}
-      :
-        { valid: ValidationFlags.VALID , val: val }
+      let fieldStatus = validationRes.error
+        ? {
+            valid: ValidationFlags.INVALID,
+            val: undefined,
+            errorMessage: validationRes.message,
+          }
+        : { valid: ValidationFlags.VALID, val: val };
 
       status[path] = fieldStatus;
     }
 
-    status.info = "Completed";
     return status;
+  }
+
+  getAffectedNodes(order, startingPath) {
+    const relevantOrderedList = order.slice(
+      order.indexOf(startingPath),
+      order.length
+    );
+
+    return relevantOrderedList.reduce(
+      (acc, d) => {
+        const binding = this.getBinding(d);
+
+        let isDependant = binding.dependsOn;
+
+        if (isDependant) {
+          isDependant = binding.dependsOn.some((dep) => acc.dependencies[dep]);
+        }
+
+        if (isDependant) {
+          acc.list.push(d);
+          acc.dependencies[d] = true;
+        }
+        return acc;
+      },
+      { list: [], dependencies: { [startingPath]: true } }
+    ).list;
   }
 
   getValue(path) {

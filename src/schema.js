@@ -10,6 +10,7 @@ export const schema = {
         age: "",
         years_in_job: "",
         years_in_job1: "",
+        full_info: "",
         meta: {
           instanceID: "",
           instanceName: "",
@@ -23,9 +24,7 @@ export const schema = {
 
     required
 
-    calculate (JS function) this value is readonly
-
-    asyncCalculate (JS function) this value is readonly, get something from server etc
+    calculate (JS function) this value is readonly. must return a promise
 
     preload (JS function)
 
@@ -45,9 +44,9 @@ export const schema = {
         path: "/data/lastname",
         type: "string",
         dependsOn: ["/data/firstname"],
-        asyncCalculate: async (dependsOn) => {
+        calculate: async (firstname) => {
           await mockTimeout(3000);
-          return dependsOn["/data/firstname"] + " //";
+          return firstname + " //";
         },
       },
       {
@@ -59,28 +58,37 @@ export const schema = {
         path: "/data/years_in_job",
         type: "integer",
         dependsOn: ["/data/age"],
-        constraint: (val, dependsOn) => {
+        constraint: (val, age) => {
           return val < 105
             ? { error: false }
             : { error: true, message: "Value must be less than 105" };
         },
-        asyncCalculate: async (dependsOn) => {
+        calculate: async (age) => {
           await mockTimeout(3000);
-          return 40 + dependsOn["/data/age"];
+          return 40 + age
         },
       },
       {
         path: "/data/years_in_job1",
         type: "integer",
         dependsOn: ["/data/age", "/data/years_in_job"],
-        constraint: (val, dependsOn) => {
+        constraint: (val, age, years_in_job) => {
           return val < 105
             ? { error: false }
             : { error: true, message: "Value must be less than 205" };
         },
-        asyncCalculate: async (dependsOn) => {
+        calculate: async (age,years_in_job) => {
           await mockTimeout(3000);
-          return dependsOn["/data/years_in_job"] + dependsOn["/data/age"];
+          return age + years_in_job;
+        },
+      },
+      {
+        path: "/data/full_info",
+        type: "integer",
+        dependsOn: ["/data/firstname", "/data/years_in_job"],
+        calculate: async (name,years_in_job) => {
+          await mockTimeout(3000);
+          return name + '->' + years_in_job;
         },
       },
       {
@@ -116,6 +124,6 @@ export const schema = {
 
 const mockTimeout = async (time) => {
   return new Promise((res) => {
-    setTimeout(res, time);
+    setTimeout(res, Math.random() * 3000 + 3000);
   })
 }
